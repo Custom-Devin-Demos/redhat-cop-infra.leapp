@@ -35,6 +35,46 @@ Example playbooks for each stage are in [`playbooks/`](playbooks/). Detailed doc
 [!IMPORTANT]
 Not all inhibitors can be remediated by the remediate Ansible role, and either must instead be remediated manually or cannot be remediated.
 
+### Example: end-to-end RHEL 8 to RHEL 9.6 upgrade with CDN content
+
+[`playbooks/rhel8_to_9_cdn_upgrade.yml`](playbooks/rhel8_to_9_cdn_upgrade.yml) chains all three stages in a single playbook for hosts that get their content from the Red Hat CDN. The first play runs `analysis` and then `remediate` (the analysis role sets `leapp_remediation_todo`, so the remediations it found are applied in the same run) and prints any inhibitors that remain; the second play runs `upgrade`.
+
+Prerequisites:
+
+- Managed nodes run RHEL 8 and are registered with `subscription-manager` to the Red Hat CDN with a valid subscription (no Satellite, RHUI, or local repos are used in this example).
+- The collection and its dependencies are installed on the controller, and the inventory hosts are reachable with privilege escalation.
+
+Key variables set by the example:
+
+| Variable | Value | Purpose |
+| -------- | ----- | ------- |
+| `leapp_upgrade_type` | `cdn` | Use `subscription-manager` content, the default upgrade type. |
+| `leapp_preupg_opts` | `--target 9.6` | Target release for `leapp preupgrade`. |
+| `leapp_upgrade_opts` | `--target 9.6` | Target release for `leapp upgrade`. |
+| `leapp_post_upgrade_release` | `"9.6"` | Runs `subscription-manager release --set 9.6` after the upgrade so the hosts stay on 9.6 content. |
+
+There is no separate target-version variable: the target minor release is passed to `leapp` itself through `leapp_preupg_opts` and `leapp_upgrade_opts`. Without `--target`, leapp uses its own default target release.
+
+Run it with:
+
+```bash
+ansible-playbook -i inventory infra.leapp.rhel8_to_9_cdn_upgrade
+```
+
+Any variable can be overridden on the command line, for example to target a different minor release:
+
+```bash
+ansible-playbook -i inventory infra.leapp.rhel8_to_9_cdn_upgrade \
+  -e 'leapp_preupg_opts="--target 9.4"' \
+  -e 'leapp_upgrade_opts="--target 9.4"' \
+  -e leapp_post_upgrade_release=9.4
+```
+
+> [!IMPORTANT]
+> The `upgrade` role asserts that no inhibitors remain, so the first run commonly stops after the analysis and remediation plays. Review the reports copied to the controller and the generated `host_vars` files, fix manually what the `remediate` role cannot fix, then run the playbook again until the analysis is clean.
+
+Use the single-stage examples ([`analysis.yml`](playbooks/analysis.yml), [`remediate.yml`](playbooks/remediate.yml), [`upgrade.yml`](playbooks/upgrade.yml)) instead when you want to drive each stage separately, or as a starting point for Satellite, RHUI, and custom-repo environments.
+
 ### Supported RHEL upgrade paths
 
 The collection supports in-place upgrades for the following paths (using Preupgrade Assistant and Red Hat Upgrade Tool, or Leapp as indicated):
