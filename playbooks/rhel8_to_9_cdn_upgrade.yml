@@ -1,0 +1,97 @@
+---
+# End-to-end in-place upgrade of RHEL 8 hosts to RHEL 9.6 using content from
+# the Red Hat CDN (hosts registered with subscription-manager).
+#
+# The playbook chains the three phases of the collection in a single run:
+#   1. infra.leapp.analysis  - runs `leapp preupgrade` and reports inhibitors.
+#   2. infra.leapp.remediate - applies the remediations the analysis found.
+#   3. infra.leapp.upgrade   - runs `leapp upgrade`, reboots, validates.
+#
+# Usage:
+#   ansible-playbook -i inventory infra.leapp.rhel8_to_9_cdn_upgrade
+#
+# Override any variable on the command line, for example to target 9.4 instead
+# of 9.6 or to keep going when the analysis is not yet clean:
+#   ansible-playbook -i inventory infra.leapp.rhel8_to_9_cdn_upgrade \
+#     -e 'leapp_preupg_opts="--target 9.4"' \
+#     -e 'leapp_upgrade_opts="--target 9.4"' \
+#     -e leapp_post_upgrade_release=9.4
+#
+# The upgrade phase asserts that no inhibitors remain, so the first run of this
+# playbook commonly stops after the analysis and remediation phases. Review the
+# reports copied to the controller, remediate manually what the remediate role
+# cannot fix, then run the playbook again.
+
+- name: Analyze and remediate RHEL 8 hosts before upgrading to RHEL 9.6
+  hosts: all
+  become: true
+
+  vars:
+    # Content comes from the Red Hat CDN, so no Satellite, RHUI or local repos
+    # need to be configured.
+    leapp_upgrade_type: cdn
+
+    # The target minor release is passed to the leapp command itself. Without
+    # --target, leapp picks its own default target release.
+    leapp_preupg_opts: --target 9.6
+
+    # Pre-answer the interactive leapp questions that would otherwise inhibit
+    # the upgrade. Adjust to the questions your own report raises.
+    leapp_answerfile: |
+      [remove_pam_pkcs11_module_check]
+      confirm = True
+
+  tasks:
+    - name: Generate pre-upgrade analysis report
+      ansible.builtin.import_role:
+        name: infra.leapp.analysis
+
+    # The analysis role sets leapp_remediation_todo for each host (and, with
+    # leapp_create_remediation_hostvars, writes it to host_vars on the
+    # controller), so the remediate role picks it up within the same run.
+    - name: Perform remediations on the system
+      ansible.builtin.import_role:
+        name: infra.leapp.remediate
+
+    - name: Show inhibitors still blocking the upgrade
+      ansible.builtin.debug:
+        var: leapp_inhibitors
+      when: upgrade_inhibited | default(false) | bool
+
+- name: Upgrade RHEL 8 hosts to RHEL 9.6
+  hosts: all
+  become: true
+
+  vars:
+    leapp_upgrade_type: cdn
+
+    # Keep the target release consistent with the analysis phase above.
+    leapp_upgrade_opts: --target 9.6
+
+    # Pin the subscription-manager release after the upgrade so the hosts stay
+    # on 9.6 content instead of following the latest minor release.
+    leapp_post_upgrade_release: "9.6"
+
+    # SELinux is left permissive by leapp during the upgrade; restore the mode
+    # the hosts should end up in.
+    leapp_selinux_mode: enforcing
+    leapp_set_crypto_policies: true
+    leapp_crypto_policy: DEFAULT
+
+    # The upgrade transaction and the reboots it triggers can take a while.
+    leapp_upgrade_timeout: 14400
+    leapp_reboot_timeout: 7200
+
+    # Removing the leftover RHEL 8 packages is part of a clean upgrade, but can
+    # be disabled if third-party software still depends on them.
+    leapp_remove_old_rhel_packages: true
+
+    # Refuse to upgrade while inhibitors remain. Only set this to false when
+    # you have reviewed every finding and accept the risk.
+    leapp_check_analysis_results: true
+
+  tasks:
+    - name: Perform OS upgrade
+      ansible.builtin.import_role:
+        name: infra.leapp.upgrade
+...
